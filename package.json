@@ -1,0 +1,90 @@
+{
+  "name": "bnc-browser",
+  "version": "1.0.0",
+  "description": "BNC Browser: a small Windows browser with named tab groups, a Nextcloud new tab and a memory cap",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/unit.test.js",
+    "test:app": "node --test --test-timeout=60000 tests/app.test.js",
+    "dist:dir": "electron-builder --dir",
+    "dist:win": "electron-builder --win --x64",
+    "update-engine": "npm install electron@latest --save-dev --save-exact && npm run dist:win",
+    "fetch-bitwarden": "node scripts/fetch-bitwarden.js",
+    "test:ext": "node --test --test-timeout=120000 tests/ext.test.js",
+    "icons": "electron scripts/make-icons.js"
+  },
+  "author": "BNC",
+  "license": "MIT",
+  "private": true,
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.bnc.browser",
+    "productName": "BNC Browser",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "preload-*.js",
+      "lib/**/*",
+      "ui/**/*",
+      "pages/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "protocols": [
+      {
+        "name": "Web link",
+        "schemes": [
+          "http",
+          "https"
+        ]
+      },
+      {
+        "name": "BNC page",
+        "schemes": [
+          "bnc"
+        ]
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": "html",
+        "name": "HTML document",
+        "role": "Viewer"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "extensions",
+        "to": "extensions",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
+  },
+  "allowScripts": {
+    "electron@45.3.2": true
+  },
+  "dependencies": {
+    "electron-chrome-extensions": "^4.10.0"
+  }
+}

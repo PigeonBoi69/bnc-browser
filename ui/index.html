@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BNC Browser</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src * data: crx:">
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<div id="app">
+  <div id="strip"><div id="tabs"></div><button id="newtab" class="icon" title="New tab (Ctrl+T)"></button></div>
+  <div id="toolbar">
+    <button id="back" class="icon" title="Back (Alt+Left)"></button>
+    <button id="fwd" class="icon" title="Forward (Alt+Right)"></button>
+    <button id="reload" class="icon" title="Reload (Ctrl+R)"></button>
+    <div id="omni">
+      <span id="lock" class="icon"></span>
+      <input id="addr" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
+      <button id="star" class="icon" title="Bookmark this page (Ctrl+D)"></button>
+    </div>
+    <browser-action-list id="actions" partition="persist:bnc"></browser-action-list>
+    <button id="dl" class="icon" title="Downloads"></button>
+    <button id="menu" class="icon" title="Menu"></button>
+  </div>
+  <div id="bmbar"></div>
+  <div id="findbar" hidden>
+    <input id="findq" type="text" placeholder="Find in page" spellcheck="false">
+    <span id="findcount"></span>
+    <button id="findprev" class="icon" title="Previous"></button>
+    <button id="findnext" class="icon" title="Next"></button>
+    <button id="findclose" class="icon" title="Close"></button>
+  </div>
+  <div id="notice" hidden><span id="noticetext"></span><button id="noticereload">Reload this tab</button><button id="noticeclose" class="icon"></button></div>
+  <div id="drop" hidden></div>
+</div>
+<script src="ui.js"></script>
+</body>
+</html>

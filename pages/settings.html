@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Settings</title>
+<link rel="stylesheet" href="pages.css"><link rel="stylesheet" href="settings.css"></head>
+<body>
+<nav id="nav">
+  <h1>Settings</h1>
+  <a href="#general">General</a><a href="#memory">Memory</a><a href="#nextcloud">Nextcloud</a>
+  <a href="#passwords">Passwords</a><a href="#import">Import</a><a href="#privacy">Privacy</a>
+</nav>
+<main>
+<section id="general"><h2>General</h2>
+  <label>Search address <input id="searchUrl" type="text"><span class="hint">Use {q} where the search words go. Default is BNC Search.</span></label>
+  <label>Suggestions address <input id="suggestUrl" type="text"><span class="hint">Leave empty to turn typing suggestions off.</span></label>
+  <label>Tabs <select id="tabLayout"><option value="horizontal">Across the top</option><option value="vertical">Down the left side</option></select></label>
+  <label class="check"><input id="bookmarksBar" type="checkbox"> Show the bookmarks bar</label>
+  <p class="hint top"><button class="btn" id="makeDefault">Make BNC Browser my default browser</button><br>Windows asks you to confirm in its own Settings window.</p>
+  <label class="check"><input id="restoreSession" type="checkbox"> Reopen my tabs and groups when BNC Browser starts</label>
+</section>
+
+<section id="memory"><h2>Memory</h2>
+  <p class="hint top">BNC Browser unloads the tabs you haven't used for the longest when its total memory goes over this limit. Unloaded tabs stay in the strip and load again when you click them. The tab you are on, tabs playing sound and pinned tabs are never unloaded.</p>
+  <label>Most memory BNC Browser may use
+    <select id="memoryCap"></select></label>
+  <label><input id="capOther" type="number" min="768" step="128" placeholder="Memory in MB" hidden></label>
+  <p id="memLive" class="hint"></p>
+  <p class="hint">The limit is checked every few seconds, so it can be passed briefly. Chromium itself needs roughly 1 GB for a few tabs, so values under 1.5 GB leave little room. Changing it also sets a ceiling on each page's JavaScript memory after the next restart.</p>
+  <button class="btn" id="discardNow">Unload background tabs now</button> <a href="bnc://memory">See what is using memory</a>
+</section>
+
+<section id="nextcloud"><h2>Nextcloud</h2>
+  <p class="hint top">The new tab shows your tasks and calendar from Nextcloud. In Nextcloud open Settings, Security and create an app password, then paste it here. It is encrypted with Windows before it is saved.</p>
+  <label>Server address <input id="ncUrl" type="text" placeholder="https://cloud.example.com"></label>
+  <label>User name <input id="ncUser" type="text" autocomplete="off"></label>
+  <label>App password <input id="ncPass" type="password" autocomplete="new-password" placeholder=""></label>
+  <button class="btn primary" id="ncSave">Save and test</button> <button class="btn quiet" id="ncForget">Disconnect</button> <span id="ncStatus"></span>
+</section>
+
+<section id="passwords"><h2>Passwords</h2>
+  <p class="hint top">Passwords live in your Vaultwarden, filled by the Bitwarden extension that comes with BNC Browser (the shield in the toolbar). First time: click it, Log in, open the server selector at the top, choose Self-hosted, enter your Vaultwarden address, then sign in. BNC Browser never saves or fills passwords itself.</p>
+  <label>Vaultwarden address (for the Open my vault button) <input id="vwUrl" type="text" placeholder="https://vault.example.com"></label>
+  <button class="btn" id="vwOpen">Open my vault</button>
+</section>
+
+<section id="import"><h2>Import bookmarks</h2>
+  <p class="hint top">Reads bookmarks from browsers installed on this computer. Close the other browser first for the freshest copy. Passwords are not imported.</p>
+  <div id="sources"></div>
+  <button class="btn" id="impFile">From an exported bookmarks file…</button> <span id="impStatus"></span>
+</section>
+
+<section id="privacy"><h2>Privacy</h2>
+  <label class="check"><input id="sendGpc" type="checkbox"> Ask sites not to sell or share my data (Global Privacy Control and Do Not Track)</label>
+  <div class="clear">
+    <h3>Clear browsing data</h3>
+    <label class="check"><input id="cH" type="checkbox" checked> History</label>
+    <label class="check"><input id="cC" type="checkbox"> Cookies and site data (signs you out of sites)</label>
+    <label class="check"><input id="cK" type="checkbox" checked> Cached files</label>
+    <button class="btn" id="clear">Clear</button> <span id="clearStatus"></span>
+  </div>
+</section>
+</main>
+<script src="common.js"></script><script src="settings.js"></script>
+</body></html>
