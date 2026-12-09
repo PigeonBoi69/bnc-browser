@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('ui', {
   suggest: text => ipcRenderer.invoke('ui:suggest', text),
   ready: () => ipcRenderer.invoke('ui:ready'),
   on: (channel, cb) => {
-    if (!['state', 'ask-rename-group', 'open-find', 'focus-address'].includes(channel)) return;
+    if (!['state', 'ask-rename-group', 'open-find', 'focus-address', 'edit-bookmark', 'open-tabsearch'].includes(channel)) return;
     ipcRenderer.on(channel, (_e, v) => cb(v));
   },
 });

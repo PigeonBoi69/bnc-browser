@@ -1,0 +1,7 @@
+.err { width: min(560px, 92vw); margin-top: 14vh; }
+.err .code { color: var(--accent); font-size: 13px; letter-spacing: .04em; margin-bottom: 10px; }
+.err h1 { margin: 0 0 8px; font-size: 26px; font-weight: 600; }
+.err .addr { font-family: Consolas, monospace; font-size: 13px; color: var(--dim); word-break: break-all; margin: 14px 0; }
+.err ul { color: var(--dim); padding-left: 18px; line-height: 1.7; margin: 0 0 22px; }
+.err details { margin-top: 28px; color: var(--dim); } .err summary { cursor: pointer; }
+.err h1 { color: var(--text); }

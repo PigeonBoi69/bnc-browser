@@ -6,7 +6,7 @@
   font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; user-select: none; }
+html, body { margin: 0; height: 100%; background: transparent; color: var(--text); overflow: hidden; user-select: none; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; border-radius: 6px; }
 button:hover { background: var(--raise); }
 .icon { width: 30px; height: 30px; display: inline-grid; place-items: center; color: var(--dim); flex: none; }
@@ -66,6 +66,8 @@ body.vertical .chip { margin: 6px 0 2px 0; width: 100%; max-width: none; }
 #star.on svg { fill: var(--accent); }
 #toolbar .icon { -webkit-app-region: no-drag; }
 #dl { position: relative; }
+#menu { position: relative; }
+#menu.busy::after { content: ""; position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 #dl.busy::after { content: ""; position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
 #bmbar { height: 30px; display: flex; align-items: center; gap: 2px; padding: 0 8px; overflow: hidden; background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -73,6 +75,11 @@ body.vertical #bmbar { margin-left: 236px; }
 #bmbar[hidden] { display: none; }
 #bmbar button { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; color: var(--dim); max-width: 180px; white-space: nowrap; }
 #bmbar button span { overflow: hidden; text-overflow: ellipsis; }
+#bmbar img, #bmbar .fav { width: 16px; height: 16px; flex: none; border-radius: 3px; }
+#bmbar .fav { display: grid; place-items: center; font-size: 10px; font-weight: 600; background: var(--raise); color: var(--accent); }
+#bmbar .more svg, #bmbar .fold svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+#bmbar button.more { margin-left: auto; padding: 0 6px; }
+#bmbar button[hidden] { display: none; }
 #bmbar button:hover { color: var(--text); }
 #bmbar .none { color: var(--dim); padding: 0 6px; }
 #bmbar a { color: var(--accent); cursor: pointer; text-decoration: none; }
@@ -99,3 +106,38 @@ body.vertical #findbar, body.vertical #notice { margin-left: 236px; }
 #actions { display: flex; align-items: center; -webkit-app-region: no-drag; }
 #actions::part(action) { width: 30px; height: 30px; border-radius: 6px; padding: 5px; }
 #actions::part(action):hover { background-color: var(--raise); }
+
+/* toolbar extras */
+#shield, #media { position: relative; }
+#shield .cnt { position: absolute; right: 1px; bottom: 2px; min-width: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: #041416; font-size: 9.5px; font-weight: 700; line-height: 14px; text-align: center; }
+#shield.off { opacity: .45; }
+#media.on svg { color: var(--accent); }
+
+/* popovers and dialogs drawn in the overlay */
+.pop { position: absolute; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px #0009; padding: 12px; width: 320px; }
+.pop h4 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.pop .row { display: flex; gap: 6px; align-items: center; }
+.pop label { display: block; color: var(--dim); font-size: 12px; margin: 8px 0 3px; }
+.pop input[type=text] { width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font: inherit; outline: 0; user-select: text; }
+.pop input[type=text]:focus { border-color: var(--accent); }
+.pop .btns { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
+.pop .btns button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raise); }
+.pop .btns .primary { background: var(--accent); color: #041416; border-color: var(--accent); font-weight: 600; }
+.pop .btns .del { margin-right: auto; color: var(--red); }
+.pop .dim { color: var(--dim); font-size: 12px; }
+.pop .sw { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; }
+.pop .link { color: var(--accent); cursor: pointer; font-size: 12.5px; }
+.mi { padding: 8px 2px; border-bottom: 1px solid var(--line); } .mi:last-child { border-bottom: 0; }
+.mi .tt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi .sub { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 6px; }
+.mi .ctl button { width: 30px; height: 26px; border-radius: 6px; color: var(--text); }
+.mi .ctl .t { color: var(--dim); font-size: 11.5px; margin-left: auto; }
+.mi .ctl .goto { width: auto; padding: 0 8px; color: var(--dim); font-size: 12px; }
+#strip { background: var(--bg); }
+body.vertical #strip { background: var(--bg); }
+
+.pop .tslist { margin-top: 8px; max-height: 360px; overflow: auto; }
+.ts { display: flex; justify-content: space-between; gap: 14px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+.ts.sel, .ts:hover { background: var(--raise); }
+.ts .tt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ts .tu { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; flex: none; }

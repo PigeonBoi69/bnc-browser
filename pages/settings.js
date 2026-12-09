@@ -5,7 +5,7 @@ let cur;
 async function load() {
   cur = await call('settings:get');
   for (const k of ['searchUrl', 'suggestUrl', 'tabLayout']) $('#' + k).value = cur[k] || '';
-  for (const k of ['bookmarksBar', 'restoreSession', 'sendGpc']) $('#' + k).checked = !!cur[k];
+  for (const k of ['bookmarksBar', 'restoreSession', 'sendGpc', 'adBlock', 'autoUpdate']) $('#' + k).checked = !!cur[k];
   $('#vwUrl').value = cur.vaultwardenUrl || '';
   $('#ncUrl').value = cur.nextcloud.url; $('#ncUser').value = cur.nextcloud.user;
   $('#ncPass').placeholder = cur.nextcloud.hasPassword ? 'Saved. Leave empty to keep it' : '';
@@ -26,7 +26,7 @@ for (const k of ['searchUrl', 'suggestUrl', 'vwUrl']) {
 }
 $('#makeDefault').onclick = () => call('default:set');
 $('#tabLayout').onchange = () => call('settings:set', { tabLayout: $('#tabLayout').value });
-for (const k of ['bookmarksBar', 'restoreSession', 'sendGpc']) $('#' + k).onchange = () => call('settings:set', { [k]: $('#' + k).checked });
+for (const k of ['bookmarksBar', 'restoreSession', 'sendGpc', 'adBlock', 'autoUpdate']) $('#' + k).onchange = () => call('settings:set', { [k]: $('#' + k).checked });
 $('#memoryCap').onchange = async () => {
   let v = Number($('#memoryCap').value);
   if (v === -1) { $('#capOther').hidden = false; $('#capOther').focus(); return; }

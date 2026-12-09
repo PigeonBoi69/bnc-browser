@@ -97,3 +97,25 @@ test('Nextcloud client against the fake server', async () => {
     await assert.rejects(nextcloud.fetchAgenda(url, f.user, 'wrong'), /refused the login/);
   } finally { f.server.close(); }
 });
+
+test('update: release parsing, checksum and version rules', async () => {
+  const upd = require('../lib/update');
+  const P = upd.DOWNLOAD_PREFIX + 'v0.2.0/';
+  const doc = { tag_name: 'v0.2.0', name: 'BNC Browser 0.2.0', body: 'notes', html_url: 'https://github.com/x', assets: [
+    { name: 'BNC-Browser-0.2.0-setup.exe', size: 5, browser_download_url: P + 'BNC-Browser-0.2.0-setup.exe' },
+    { name: 'BNC-Browser-0.2.0-setup.exe.sha256', size: 90, browser_download_url: P + 'BNC-Browser-0.2.0-setup.exe.sha256' },
+    { name: 'BNC-Browser-0.2.0-portable.exe', size: 5, browser_download_url: P + 'BNC-Browser-0.2.0-portable.exe' }] };
+  const r = upd.parseRelease(doc);
+  assert.equal(r.version, '0.2.0'); assert.ok(r.sha256); assert.ok(r.portable);
+  assert.equal(upd.isDifferent(r, '0.1.2'), true);
+  assert.equal(upd.isDifferent(r, '0.2.0'), false);
+  // an installer hosted anywhere else is refused
+  const evil = JSON.parse(JSON.stringify(doc)); evil.assets[0].browser_download_url = 'https://evil.example.com/setup.exe';
+  assert.equal(upd.parseRelease(evil), null);
+  assert.equal(upd.parseRelease({ tag_name: 'v1', assets: [] }), null);
+  const text = 'ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789  BNC-Browser-0.2.0-setup.exe';
+  assert.equal(upd.parseSum(text), text.slice(0, 64).toLowerCase());
+  assert.equal(upd.parseSum('nonsense'), '');
+  const f = require('path').join(require('os').tmpdir(), 'bnc-sum-test.bin'); require('fs').writeFileSync(f, 'hello');
+  assert.equal(await upd.sha256File(f), '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824');
+});

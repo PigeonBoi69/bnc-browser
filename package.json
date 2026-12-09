@@ -1,6 +1,6 @@
 {
   "name": "bnc-browser",
-  "version": "1.0.0",
+  "version": "0.1.2",
   "description": "BNC Browser: a small Windows browser with named tab groups, a Nextcloud new tab and a memory cap",
   "main": "main.js",
   "scripts": {
@@ -12,7 +12,8 @@
     "update-engine": "npm install electron@latest --save-dev --save-exact && npm run dist:win",
     "fetch-bitwarden": "node scripts/fetch-bitwarden.js",
     "test:ext": "node --test --test-timeout=120000 tests/ext.test.js",
-    "icons": "electron scripts/make-icons.js"
+    "icons": "electron scripts/make-icons.js",
+    "checksums": "node scripts/checksums.js"
   },
   "author": "BNC",
   "license": "MIT",
@@ -90,6 +91,7 @@
     "electron@45.3.2": true
   },
   "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3",
     "electron-chrome-extensions": "^4.10.0"
   }
 }

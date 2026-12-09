@@ -32,7 +32,7 @@ test('Bitwarden loads, shows in the toolbar, opens its popup and injects into lo
     // popup
     await app.run(`await __bnc.chrome().webContents.executeJavaScript("document.querySelector('#actions').shadowRoot.querySelector('[part=action]').click()")`);
     await app.waitFor(`return __bnc.electron.webContents.getAllWebContents().some(w => w.getURL().includes('popup/index.html'))`, 15000);
-    await sleep(1500);
+    await app.waitFor(`const w = __bnc.electron.webContents.getAllWebContents().find(w => w.getURL().includes('popup/index.html')); return (await w.executeJavaScript('document.body.innerText')).includes('Log in')`, 20000);
     const text = await app.run(`const w = __bnc.electron.webContents.getAllWebContents().find(w => w.getURL().includes('popup/index.html')); return await w.executeJavaScript('document.body.innerText')`);
     assert.match(text, /Log in/);
     // the popup must sit inside the browser window, not hang out of it

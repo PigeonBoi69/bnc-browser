@@ -159,6 +159,99 @@ test('bookmarks: toggle, list, import from an exported file format', async () =>
   assert.equal(await app.run(`return __bnc.snapshot().bookmarked`), false);
 });
 
+test('bookmarks bar: entries carry ids, can be edited and deleted', async () => {
+  await app.run(`__bnc.commands.navigate(${JSON.stringify(base + '/edit')})`);
+  await app.waitFor(`return __bnc.snapshot().tabs.find(t => t.active).title === 'Page edit'`);
+  await app.run(`__bnc.commands.starClick()`);
+  const bar = JSON.parse(await app.run(`return JSON.stringify(__bnc.snapshot().bar)`));
+  const mine = bar.find(b => b.url === base + '/edit');
+  assert.ok(mine && mine.id, 'bookmark is on the bar with an id');
+  await app.run(`__bnc.commands.saveBookmark({ id: ${JSON.stringify(mine.id)}, title: 'Renamed', url: ${JSON.stringify(base + '/edited')} })`);
+  const after = JSON.parse(await app.run(`return JSON.stringify(__bnc.snapshot().bar)`));
+  assert.ok(after.some(b => b.title === 'Renamed' && b.url === base + '/edited'));
+  await app.run(`__bnc.commands.deleteBookmark(${JSON.stringify(mine.id)})`);
+  const gone = JSON.parse(await app.run(`return JSON.stringify(__bnc.snapshot().bar)`));
+  assert.ok(!gone.some(b => b.id === mine.id));
+});
+
+test('a refused connection and an unknown bnc:// page show the error page', async () => {
+  const dead = await new Promise(r => { const t = http.createServer(); t.listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => r(p)); }); });
+  await app.run(`__bnc.commands.navigate('http://127.0.0.1:${dead}/')`);
+  await app.waitFor(`return __bnc.tabs().find(t => t.id === __bnc.snapshot().tabs.find(x => x.active).id).view.webContents.getURL().startsWith('bnc://error')`, 15000);
+  await sleep(500);
+  const text = await app.run(`return await __bnc.tabs().find(t => t.view && t.view.webContents.getURL().startsWith('bnc://error')).view.webContents.executeJavaScript('document.body.innerText')`);
+  assert.match(text, /refused the connection/);
+  assert.match(text, new RegExp('127\.0\.0\.1:' + dead));
+  assert.equal(await app.run(`return __bnc.snapshot().activeUrl`), `http://127.0.0.1:${dead}/`, 'address bar keeps the failed address');
+  await app.run(`__bnc.commands.navigate('bnc://nope')`);
+  await app.waitFor(`return __bnc.tabs().some(t => t.view && t.view.webContents.getURL().startsWith('bnc://nope'))`, 10000);
+  await sleep(400);
+  const nf = await app.run(`return await __bnc.tabs().find(t => t.view && t.view.webContents.getURL().startsWith('bnc://nope')).view.webContents.executeJavaScript('document.body.innerText')`);
+  assert.match(nf, /Page not found/);
+});
+
+test('media list is empty when nothing plays, and the ad blocker setting is saved', async () => {
+  assert.deepEqual(JSON.parse(await app.run(`return JSON.stringify(await __bnc.commands.mediaInfo())`)), []);
+  assert.equal(await app.run(`return __bnc.snapshot().adBlock`), true);
+  await app.run(`__bnc.commands.adToggle()`);
+  assert.equal(await app.run(`return __bnc.snapshot().adBlock`), false);
+  await app.run(`__bnc.commands.adToggle()`);
+});
+
+test('closing an overlay puts the page back in front so it can take clicks and typing', async () => {
+  await app.run(`__bnc.commands.navigate(${JSON.stringify(base + '/front')})`);
+  await app.waitFor(`return __bnc.snapshot().tabs.find(t => t.active).title === 'Page front'`);
+  const top = () => app.run(`const t = __bnc.tabs().find(x => x.id === __bnc.snapshot().tabs.find(y => y.active).id); const kids = __bnc.win().contentView.children; return kids[kids.length - 1] === t.view ? 'page' : 'chrome'`);
+  await app.run(`__bnc.commands.overlay(true)`);
+  assert.equal(await top(), 'chrome');
+  await app.run(`__bnc.commands.overlay(false)`);
+  assert.equal(await top(), 'page');
+  await app.run(`__bnc.commands.overlay(true); __bnc.commands.focusPage()`);
+  assert.equal(await top(), 'page');
+});
+
+test('extensions: add an unpacked folder, list it, switch it off and remove it', async () => {
+  const src = fs.mkdtempSync(path.join(require('os').tmpdir(), 'bnc-ext-src-'));
+  fs.writeFileSync(path.join(src, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Test Ext', version: '1.2.3', description: 'for tests', permissions: ['storage'] }));
+  const added = JSON.parse(await app.run(`return JSON.stringify(await __bnc.pageApi['ext:installFolderForTest'](${JSON.stringify(src)}))`));
+  assert.equal(added.name, 'Test Ext');
+  let list = JSON.parse(await app.run(`return JSON.stringify(await __bnc.pageApi['ext:list']())`));
+  const mine = list.find(x => x.name === 'Test Ext');
+  assert.ok(mine && !mine.bundled && mine.version === '1.2.3' && mine.perms.includes('storage'));
+  await app.run(`await __bnc.pageApi['ext:toggle']({ dir: ${JSON.stringify(mine.dir)}, enabled: false })`);
+  assert.ok(JSON.parse(await app.run(`return JSON.stringify(__bnc.S.extOff)`)).includes(mine.dir));
+  await app.run(`await __bnc.pageApi['ext:remove']({ dir: ${JSON.stringify(mine.dir)} })`);
+  list = JSON.parse(await app.run(`return JSON.stringify(await __bnc.pageApi['ext:list']())`));
+  assert.ok(!list.some(x => x.name === 'Test Ext'), 'removed extension no longer listed');
+  await assert.rejects(app.run(`await __bnc.pageApi['ext:remove']({ dir: '/nowhere' })`));
+});
+
+test('tab search finds a tab by title and switches to it', async () => {
+  await app.run(`__bnc.commands.newTab(); __bnc.commands.navigate(${JSON.stringify(base + '/needle')})`);
+  await app.waitFor(`return __bnc.snapshot().tabs.find(t => t.active).title === 'Page needle'`);
+  await app.run(`__bnc.commands.newTab()`);
+  await sleep(500);
+  await app.run(`__bnc.commands.tabSearch()`);
+  await app.waitFor(`return await __bnc.chrome().webContents.executeJavaScript("!!document.querySelector('.pop .tslist')")`, 8000);
+  await app.run(`await __bnc.chrome().webContents.executeJavaScript("(() => { const q = document.querySelector('.pop input'); q.value = 'needle'; q.dispatchEvent(new Event('input')); q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()")`);
+  await app.waitFor(`return __bnc.snapshot().tabs.find(t => t.active).title === 'Page needle'`, 8000);
+  assert.equal(await app.run(`const kids = __bnc.win().contentView.children; const t = __bnc.tabs().find(x => x.id === __bnc.snapshot().tabs.find(y => y.active).id); return kids[kids.length - 1] === t.view`), true, 'page is back in front');
+});
+
+test('update check reads the release and flags a different version', async () => {
+  const P = 'https://github.com/PigeonBoi69/bnc-browser/releases/download/v9.9.9/';
+  const api = http.createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ tag_name: 'v9.9.9', name: 'BNC Browser 9.9.9', body: 'x', html_url: 'https://github.com/PigeonBoi69/bnc-browser/releases/tag/v9.9.9', assets: [{ name: 'BNC-Browser-9.9.9-setup.exe', size: 1, browser_download_url: P + 'BNC-Browser-9.9.9-setup.exe' }, { name: 'BNC-Browser-9.9.9-setup.exe.sha256', size: 1, browser_download_url: P + 'BNC-Browser-9.9.9-setup.exe.sha256' }] })); });
+  await new Promise(r => api.listen(0, '127.0.0.1', r));
+  const dir = app.userData; await sleep(300); await app.quit(); app = null;
+  const prev = process.env.BNC_UPDATE_API; process.env.BNC_UPDATE_API = `http://127.0.0.1:${api.address().port}/`;
+  try {
+    app = await launch({ userData: dir });
+    const r = JSON.parse(await app.run(`return JSON.stringify(await __bnc.pageApi['update:check']())`));
+    assert.equal(r.latest, '9.9.9'); assert.equal(r.available, true);
+    assert.equal(await app.run(`return __bnc.snapshot().update.version`), '9.9.9');
+  } finally { process.env.BNC_UPDATE_API = prev; if (prev === undefined) delete process.env.BNC_UPDATE_API; api.close(); }
+});
+
 test('session is restored after a restart, with background tabs unloaded and groups kept', async () => {
   await app.run(`const t = __bnc.tabs()[0]; __bnc.commands.newGroup(t.id); __bnc.commands.renameGroup([__bnc.groups()[0].id, 'Money'])`);
   const before = JSON.parse(await app.run(`return JSON.stringify({ n: __bnc.tabs().length, g: __bnc.groups().map(g => g.name) })`));

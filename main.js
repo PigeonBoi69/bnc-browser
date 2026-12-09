@@ -12,6 +12,8 @@ const mem = require('./lib/memory');
 const nextcloud = require('./lib/nextcloud');
 const importers = require('./lib/importers');
 const { ElectronChromeExtensions } = require('electron-chrome-extensions');
+const upd = require('./lib/update');
+const { ElectronBlocker } = require('@ghostery/adblocker-electron');
 
 // ---------- start-up that must happen before the app is ready -------------
 
@@ -32,6 +34,12 @@ const DEFAULTS = {
   vaultwardenUrl: '',
   sitePermissions: {},
   pins: [],
+  adBlock: true,
+  autoUpdate: true,
+  extOff: [],                 // extension folders the user switched off
+  extGone: [],                // extension folders to delete at the next start
+  adAllow: [],                // sites where the blocker is paused
+  certAllow: {},              // host -> certificate fingerprint accepted by the user
 };
 const settings = new Store(path.join(app.getPath('userData'), 'settings.json'), DEFAULTS);
 const S = settings.data;
@@ -52,6 +60,7 @@ const dataFile = n => path.join(app.getPath('userData'), n);
 const bookmarks = new Store(dataFile('bookmarks.json'), { items: [] });          // {id,title,url,folder,added}
 const history = new Store(dataFile('history.json'), { items: [] });              // {url,title,last,count}
 const downloads = new Store(dataFile('downloads.json'), { items: [] });
+const iconStore = new Store(dataFile('icons.json'), { hosts: {}, fail: {} });      // host -> data: URL
 const sessionFile = new Store(dataFile('session.json'), { tabs: [], groups: [], active: null });
 
 const GROUP_COLORS = ['blue', 'cyan', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'grey'];
@@ -64,6 +73,7 @@ let overlay = false;
 let findState = { text: '', active: false, matches: 0, ordinal: 0 };
 let notice = null;
 let memoryInfo = { total: 0, cap: 0 };
+const lastCert = {};            // host -> fingerprint of the last rejected certificate
 const closedStack = [];         // for reopen closed tab
 
 const uid = () => nextId++;
@@ -127,9 +137,33 @@ function wireContents(t, wc) {
   wc.on('page-favicon-updated', (_e, icons) => { t.favicon = icons[0] || ''; rememberIcon(t); push(); });
   wc.on('did-start-loading', () => { t.loading = true; push(); });
   wc.on('did-stop-loading', () => { t.loading = false; upd(); });
-  wc.on('did-navigate', (_e, rawUrl) => { const url = rawUrl.replace(/^(bnc:\/\/[a-z]+)\/$/, '$1'); t.url = url; t.title = ''; t.favicon = ''; recordHistory(t); upd(); saveSession(); });
+  wc.on('did-navigate', (_e, rawUrl) => {
+    const url = rawUrl.replace(/^(bnc:\/\/[a-z]+)\/$/, '$1');
+    if (/^bnc:\/\/error/.test(url) && t.failed) t.url = t.failed;       // keep showing the address that failed
+    else { t.url = url; t.failed = null; t.title = ''; t.favicon = ''; recordHistory(t); }
+    upd(); saveSession();
+  });
+  wc.on('did-start-navigation', (_e, _url, inPlace, isMain) => { if (isMain && !inPlace) { t.blocked = 0; push(); } });
+  wc.on('did-fail-load', (_e, code, desc, failedUrl, isMain) => {
+    if (!isMain || code === -3 || /^bnc:/i.test(failedUrl)) return;     // -3 = the user moved on
+    t.failed = failedUrl;
+    wc.loadURL(`bnc://error?code=${code}&desc=${encodeURIComponent(desc)}&url=${encodeURIComponent(failedUrl)}`).catch(() => {});
+  });
+  wc.on('certificate-error', (e, url, error, cert, cb) => {
+    const h = urls.hostOf(url);
+    if (S.certAllow[h] && S.certAllow[h] === cert.fingerprint) { e.preventDefault(); cb(true); return; }
+    lastCert[h] = cert.fingerprint;
+    cb(false);
+  });
   wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { t.url = url; upd(); saveSession(); } });
-  wc.on('audio-state-changed', () => { t.audible = wc.isCurrentlyAudible(); push(); });
+  wc.on('console-message', (e, lv, msg, line, src) => {
+    const d = e && e.message !== undefined ? e : { level: lv, message: msg, sourceId: src };
+    if (/^chrome-extension:/.test(String(d.sourceId || '')) && (d.level === 'error' || d.level === 'warning' || d.level >= 2)) {
+      try { fs.appendFileSync(path.join(app.getPath('userData'), 'extension.log'), `${new Date().toISOString()} PAGE ${String(d.message).slice(0, 600).replace(/\s+/g, ' ')}
+`); } catch {}
+    }
+  });
+  wc.on('audio-state-changed', () => { t.audible = wc.isCurrentlyAudible(); if (t.audible) t.mediaSeen = Date.now(); push(); });
   wc.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') { t.title = 'This tab crashed'; push(); } });
   wc.on('found-in-page', (_e, r) => { if (t.id === activeId) { findState.matches = r.matches; findState.ordinal = r.activeMatchOrdinal; push(); } });
   wc.on('enter-html-full-screen', () => { if (t.id === activeId) { win.setFullScreen(true); t.view.setBounds(fullBounds()); chromeHidden(true); } });
@@ -153,7 +187,8 @@ function attachActive() {
   for (const o of tabs) if (o !== t && o.view && o.attached) { win.contentView.removeChildView(o.view); o.attached = false; }
   if (t) {
     const v = ensureView(t);
-    if (!t.attached) { win.contentView.addChildView(v); t.attached = true; }
+    // Re-adding an attached view moves it to the front, which is how the page comes back over the interface layer after an overlay closes.
+    if (!t.attached || !overlay) { win.contentView.addChildView(v); t.attached = true; }
     t.lastActive = Date.now();
     if (extensions) { try { extensions.selectTab(v.webContents); } catch {} }
     layout();
@@ -271,18 +306,42 @@ function recordHistory(t) {
   history.save();
 }
 
-const iconByHost = new Map();       // host -> favicon url, filled as pages load
+// Favicons are fetched once and kept as data: URLs, so the bookmarks bar and new tab
+// show them instantly, offline, and without the sites being contacted on every start.
+let iconVer = 0;
+const iconBusy = new Set();
+let iconQueue = 0;
+async function cacheIcon(host, url) {
+  if (!host || iconStore.data.hosts[host] || iconBusy.has(host)) return;
+  const failed = iconStore.data.fail[host];
+  if (failed && Date.now() - failed < 7 * 864e5) return;
+  iconBusy.add(host);
+  try {
+    while (iconQueue >= 3) await new Promise(r => setTimeout(r, 200));
+    iconQueue++;
+    try {
+      const r = await net.fetch(url, { signal: AbortSignal.timeout(5000) });
+      const type = (r.headers.get('content-type') || '').split(';')[0].trim();
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!r.ok || buf.length < 50 || buf.length > 80000 || !(/^image\//.test(type) || /\.ico(\?|$)/.test(url))) throw new Error('not an icon');
+      iconStore.data.hosts[host] = `data:${/^image\//.test(type) ? type : 'image/x-icon'};base64,${buf.toString('base64')}`;
+      delete iconStore.data.fail[host];
+      iconStore.save(); iconVer++; push();
+    } finally { iconQueue--; }
+  } catch { iconStore.data.fail[host] = Date.now(); iconStore.save(); }
+  finally { iconBusy.delete(host); }
+}
 function rememberIcon(t) {
   if (!t.favicon || !/^https?:/i.test(t.url)) return;
   const h = urls.hostOf(t.url);
-  iconByHost.set(h, t.favicon);
-  const e = history.data.items.find(x => x.url === t.url);
-  if (e) { e.icon = t.favicon; history.save(); }
+  if (/^data:image\//.test(t.favicon) && !iconStore.data.hosts[h]) { iconStore.data.hosts[h] = t.favicon; iconStore.save(); }
+  else cacheIcon(h, t.favicon);
 }
-function iconFor(host) {
-  if (iconByHost.has(host)) return iconByHost.get(host);
-  const e = history.data.items.find(x => x.icon && urls.hostOf(x.url) === host);
-  return e ? e.icon : '';
+function iconFor(host, origin) {
+  const hit = iconStore.data.hosts[host];
+  if (hit) return hit;
+  if (origin) cacheIcon(host, origin.replace(/\/$/, '') + '/favicon.ico');
+  return '';
 }
 
 function isBookmarked(url) { return bookmarks.data.items.some(b => b.url === url); }
@@ -294,13 +353,13 @@ function toggleBookmark(url, title) {
 }
 
 function topSites(limit = 12) {
-  const pins = (S.pins || []).map(p => ({ ...p, pinned: true, icon: iconFor(urls.hostOf(p.url)) }));
+  const pins = (S.pins || []).map(p => ({ ...p, pinned: true, icon: iconFor(urls.hostOf(p.url), new URL(p.url).origin) }));
   const have = new Set(pins.map(p => urls.hostOf(p.url)));
   const byHost = new Map();
   for (const e of history.data.items) {
     const h = urls.hostOf(e.url);
     if (!h || have.has(h)) continue;
-    const cur = byHost.get(h) || { url: new URL(e.url).origin + '/', title: h, count: 0, icon: iconFor(h) };
+    const cur = byHost.get(h) || { url: new URL(e.url).origin + '/', title: h, count: 0, icon: iconFor(h, new URL(e.url).origin) };
     cur.count += e.count;
     byHost.set(h, cur);
   }
@@ -309,6 +368,41 @@ function topSites(limit = 12) {
 }
 
 // ---------- state for the UI ------------------------------------------------------------
+
+// ---------- media controls ------------------------------------------------------------------------
+const MEDIA_WINDOW = 10 * 60 * 1000;      // a tab counts as "playing something" for ten minutes after it last made sound
+function mediaTabs() { return tabs.filter(t => t.view && (t.audible || (t.mediaSeen && Date.now() - t.mediaSeen < MEDIA_WINDOW))); }
+function mediaVisible() { return mediaTabs().length; }
+const MEDIA_JS = `(() => {
+  const els = [...document.querySelectorAll('video,audio')].filter(e => e.duration > 0 || !e.paused);
+  const m = els.sort((a, b) => (b.paused ? 0 : 1) - (a.paused ? 0 : 1))[0];
+  const md = navigator.mediaSession && navigator.mediaSession.metadata;
+  return m ? { playing: !m.paused, time: m.currentTime, duration: isFinite(m.duration) ? m.duration : 0, title: md ? md.title : '', artist: md ? md.artist : '' } : null;
+})()`;
+async function mediaInfo() {
+  const out = [];
+  for (const t of mediaTabs()) {
+    let info = null;
+    try { info = await t.view.webContents.executeJavaScript(MEDIA_JS, true); } catch {}
+    out.push({ id: t.id, tab: t.title || urls.hostOf(t.url), host: urls.hostOf(t.url), muted: t.view.webContents.audioMuted, ...(info || { playing: false, time: 0, duration: 0, title: '', artist: '' }) });
+  }
+  return out;
+}
+const mediaRun = (id, js) => { const t = tabs.find(x => x.id === id); return t && t.view ? t.view.webContents.executeJavaScript(`(() => { const els = [...document.querySelectorAll('video,audio')].filter(e => e.duration > 0 || !e.paused); const m = els.sort((a, b) => (b.paused ? 0 : 1) - (a.paused ? 0 : 1))[0]; if (!m) return; ${js} })()`, true).catch(() => {}) : null; };
+
+function barEntries() {
+  const out = [], folders = new Map();
+  for (const b of bookmarks.data.items) {
+    const f = b.folder || '';
+    if (!f || f === 'Bookmarks bar') { iconFor(urls.hostOf(b.url), safeOrigin(b.url)); out.push({ id: b.id, title: b.title, url: b.url, host: urls.hostOf(b.url) }); }
+    else if (f.startsWith('Bookmarks bar / ')) {
+      const top = f.slice(16).split(' / ')[0];
+      if (!folders.has(top)) { const e = { folder: top, title: top }; folders.set(top, e); out.push(e); }
+    }
+  }
+  return out.slice(0, 80);
+}
+const safeOrigin = u => { try { return new URL(u).origin; } catch { return ''; } };
 
 let pushQueued = false, lastTop = 0;
 function push() {
@@ -339,7 +433,9 @@ function snapshot() {
     canBack: !!act && act.canBack, canForward: !!act && act.canForward, loading: !!act && act.loading,
     bookmarked: !!act && isBookmarked(act.url),
     bookmarksBar: S.bookmarksBar,
-    bar: bookmarks.data.items.filter(b => !b.folder || b.folder === 'Bookmarks bar').slice(0, 40).map(b => ({ title: b.title, url: b.url })),
+    bar: barEntries(), iconVer,
+    adBlock: S.adBlock, adPaused: !!act && S.adAllow.includes(urls.hostOf(act.url)), adCount: act ? (act.blocked || 0) : 0,
+    media: mediaVisible(), update: updateInfo ? { version: updateInfo.version } : null,
     tabLayout: S.tabLayout,
     metrics: m,
     find: findState,
@@ -414,7 +510,7 @@ const commands = {
   navigate: text => navigateActive(text),
   back: () => { const t = activeTab(); if (t && t.view) t.view.webContents.navigationHistory.goBack(); },
   forward: () => { const t = activeTab(); if (t && t.view) t.view.webContents.navigationHistory.goForward(); },
-  reload: () => { const t = activeTab(); if (t) { if (t.view) t.view.webContents.reload(); else ensureView(t); } },
+  reload: () => { const t = activeTab(); if (t) { if (t.view && t.failed) t.view.webContents.loadURL(t.failed).catch(() => {}); else if (t.view) t.view.webContents.reload(); else ensureView(t); } },
   stop: () => { const t = activeTab(); if (t && t.view) t.view.webContents.stop(); },
   home: () => navigateActive('bnc://newtab'),
   tabMenu: id => { const t = tabById(id); if (t) tabMenu(t); },
@@ -424,6 +520,42 @@ const commands = {
   newGroup: id => newGroup(id),
   moveTab: ([id, before, group]) => moveTab(id, before, group),
   toggleBookmark: () => { const t = activeTab(); if (t && /^https?:/i.test(t.url)) toggleBookmark(t.url, t.title); },
+  mediaInfo: () => mediaInfo(),
+  barIcons: () => { const o = {}; for (const b of barEntries()) if (b.host && iconStore.data.hosts[b.host]) o[b.host] = iconStore.data.hosts[b.host]; return o; },
+  mediaToggle: id => mediaRun(id, 'm.paused ? m.play() : m.pause();'),
+  mediaSeek: ([id, d]) => mediaRun(id, `m.currentTime = Math.max(0, m.currentTime + ${Number(d) || 0});`),
+  mediaMute: id => { const t = tabs.find(x => x.id === id); if (t && t.view) { t.view.webContents.audioMuted = !t.view.webContents.audioMuted; push(); } },
+  tabSearch: () => { overlay = true; chrome.webContents.send('open-tabsearch'); win.contentView.addChildView(chrome); chrome.webContents.focus(); },
+  adToggle: () => { S.adBlock = !S.adBlock; settings.save(); const t = activeTab(); if (t && t.view) t.view.webContents.reload(); push(); },
+  adPause: () => { const t = activeTab(); if (!t) return; const h = urls.hostOf(t.url); S.adAllow = S.adAllow.includes(h) ? S.adAllow.filter(x => x !== h) : [...S.adAllow, h]; settings.save(); if (t.view) t.view.webContents.reload(); push(); },
+  starClick: () => {
+    const t = activeTab();
+    if (!t || !/^https?:/i.test(t.url)) return;
+    if (!isBookmarked(t.url)) toggleBookmark(t.url, t.title);
+    const b = bookmarks.data.items.find(x => x.url === t.url);
+    if (b) chrome.webContents.send('edit-bookmark', { ...b, fresh: true });
+  },
+  bookmarkMenu: id => {
+    const b = bookmarks.data.items.find(x => x.id === id);
+    if (!b) return;
+    Menu.buildFromTemplate([
+      { label: 'Open', click: () => navigateActive(b.url) },
+      { label: 'Open in new tab', click: () => openTab(b.url) },
+      { type: 'separator' },
+      { label: 'Edit…', click: () => chrome.webContents.send('edit-bookmark', b) },
+      { label: 'Copy link', click: () => clipboard.writeText(b.url) },
+      { label: 'Delete', click: () => commands.deleteBookmark(b.id) },
+    ]).popup({ window: win });
+  },
+  saveBookmark: b => updateBookmark(b),
+  deleteBookmark: id => { const i = bookmarks.data.items.findIndex(b => b.id === id); if (i >= 0) { bookmarks.data.items.splice(i, 1); bookmarks.save(); push(); } },
+  barFolder: name => Menu.buildFromTemplate(folderMenu('Bookmarks bar / ' + name)).popup({ window: win }),
+  barOverflow: ids => {
+    const items = ids.map(id => bookmarks.data.items.find(b => b.id === id)).filter(Boolean);
+    const folders = ids.filter(x => typeof x === 'string' && x.startsWith('folder:')).map(x => x.slice(7));
+    const t = [...folders.map(f => ({ label: f, submenu: folderMenu('Bookmarks bar / ' + f) })), ...items.map(b => ({ label: b.title.slice(0, 60), click: () => navigateActive(b.url) }))];
+    if (t.length) Menu.buildFromTemplate(t).popup({ window: win });
+  },
   openBookmark: url => navigateActive(url),
   overlay: on => { overlay = !!on; if (overlay) win.contentView.addChildView(chrome); else attachActive(); },
   find: ([text, forward]) => {
@@ -450,14 +582,17 @@ const commands = {
   winClose: () => win.close(),
   dismissNotice: () => { notice = null; push(); },
   reloadNotice: () => { const t = tabById(notice && notice.tabId); notice = null; if (t && t.view) t.view.webContents.reload(); push(); },
-  focusPage: () => { const t = activeTab(); if (t && t.view) t.view.webContents.focus(); },
+  focusPage: () => { if (overlay) { overlay = false; attachActive(); } const t = activeTab(); if (t && t.view) t.view.webContents.focus(); },
 };
 
 function appMenu() {
+  const updateItem = updateInfo ? [{ label: `Update to ${updateInfo.version}…`, click: () => installUpdate().catch(e => dialog.showErrorBox('Update failed', e.message)) }, { type: 'separator' }] : [];
   const open = u => () => openTab(u);
   Menu.buildFromTemplate([
+    ...updateItem,
     { label: 'New tab', accelerator: 'Ctrl+T', click: () => openTab('bnc://newtab') },
     { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', click: reopenClosed },
+    { label: 'Search tabs', accelerator: 'Ctrl+Shift+A', click: () => commands.tabSearch() },
     { type: 'separator' },
     { label: 'Bookmarks', click: open('bnc://bookmarks') },
     { label: 'History', accelerator: 'Ctrl+H', click: open('bnc://history') },
@@ -468,12 +603,35 @@ function appMenu() {
     { label: 'Print', accelerator: 'Ctrl+P', click: commands.print },
     { label: 'Developer tools', accelerator: 'F12', click: commands.devtools },
     { type: 'separator' },
+    { label: 'Extensions', click: open('bnc://extensions') },
     { label: 'Memory', click: open('bnc://memory') },
     { label: 'Settings', click: open('bnc://settings') },
     { label: 'About BNC Browser', click: open('bnc://about') },
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
   ]).popup({ window: win });
+}
+
+function updateBookmark(b) {
+  const cur = bookmarks.data.items.find(x => x.id === b.id);
+  if (!cur) return false;
+  let url = String(b.url || '').trim();
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  try { new URL(url); } catch { return false; }
+  cur.title = String(b.title || '').trim() || url;
+  cur.url = url;
+  if (typeof b.folder === 'string') cur.folder = b.folder.trim();
+  bookmarks.save(); push();
+  return true;
+}
+
+// Menu template for one bookmarks-bar folder: its bookmarks, then sub-folders.
+function folderMenu(prefix) {
+  const items = bookmarks.data.items;
+  const out = items.filter(b => (b.folder || '') === prefix).map(b => ({ label: b.title.slice(0, 60), click: () => navigateActive(b.url) }));
+  const subs = [...new Set(items.map(b => b.folder || '').filter(f => f.startsWith(prefix + ' / ')).map(f => f.slice(prefix.length + 3).split(' / ')[0]))];
+  for (const sub of subs) out.push({ label: sub, submenu: folderMenu(prefix + ' / ' + sub) });
+  return out.length ? out : [{ label: '(empty)', enabled: false }];
 }
 
 function reopenClosed() {
@@ -498,7 +656,8 @@ function shortcut(input) {
       case 't': shift ? reopenClosed() : openTab('bnc://newtab'); return true;
       case 'w': closeTab(activeId); return true;
       case 'n': return false;
-      case 'l': chrome.webContents.send('focus-address'); win.contentView.addChildView(chrome); chrome.webContents.focus(); return true;
+      case 'a': if (!shift) return false; commands.tabSearch(); return true;
+      case 'l': overlay = true; chrome.webContents.send('focus-address'); win.contentView.addChildView(chrome); chrome.webContents.focus(); return true;
       case 'k': chrome.webContents.send('focus-address'); chrome.webContents.focus(); return true;
       case 'f': chrome.webContents.send('open-find'); chrome.webContents.focus(); return true;
       case 'd': commands.toggleBookmark(); return true;
@@ -559,7 +718,7 @@ function unseal(b64) {
 function publicSettings() {
   return {
     searchUrl: S.searchUrl, suggestUrl: S.suggestUrl, tabLayout: S.tabLayout, bookmarksBar: S.bookmarksBar,
-    memoryCapMb: S.memoryCapMb, sendGpc: S.sendGpc, restoreSession: S.restoreSession, vaultwardenUrl: S.vaultwardenUrl,
+    memoryCapMb: S.memoryCapMb, sendGpc: S.sendGpc, restoreSession: S.restoreSession, vaultwardenUrl: S.vaultwardenUrl, adBlock: S.adBlock, autoUpdate: S.autoUpdate,
     nextcloud: { url: S.nextcloud.url, user: S.nextcloud.user, hasPassword: !!S.nextcloud.pass },
     pins: S.pins,
   };
@@ -567,7 +726,7 @@ function publicSettings() {
 
 function applySettings(patch) {
   const before = { layout: S.tabLayout, bar: S.bookmarksBar, cap: S.memoryCapMb };
-  const allowed = ['searchUrl', 'suggestUrl', 'tabLayout', 'bookmarksBar', 'memoryCapMb', 'sendGpc', 'restoreSession', 'vaultwardenUrl'];
+  const allowed = ['searchUrl', 'suggestUrl', 'tabLayout', 'bookmarksBar', 'memoryCapMb', 'sendGpc', 'restoreSession', 'vaultwardenUrl', 'adBlock', 'autoUpdate'];
   for (const k of allowed) if (k in patch) S[k] = patch[k];
   if (patch.searchUrl !== undefined && !String(S.searchUrl).includes('{q}')) S.searchUrl = DEFAULTS.searchUrl;
   if (patch.suggestUrl !== undefined && S.suggestUrl && !String(S.suggestUrl).includes('{q}')) S.suggestUrl = '';
@@ -585,6 +744,7 @@ const pageApi = {
   'settings:get': () => publicSettings(),
   'settings:set': patch => applySettings(patch || {}),
   'bookmarks:list': () => bookmarks.data.items,
+  'bookmarks:update': b => { updateBookmark(b); return bookmarks.data.items; },
   'bookmarks:remove': id => { const i = bookmarks.data.items.findIndex(b => b.id === id); if (i >= 0) bookmarks.data.items.splice(i, 1); bookmarks.save(); push(); return bookmarks.data.items; },
   'bookmarks:add': b => { if (/^https?:/i.test(b.url)) bookmarks.data.items.push({ id: uid() + '-' + Date.now(), title: b.title || b.url, url: b.url, folder: b.folder || '', added: Date.now() }); bookmarks.save(); push(); return bookmarks.data.items; },
   'history:list': q => {
@@ -638,12 +798,42 @@ const pageApi = {
     return true;
   },
   'app:info': () => ({ version: app.getVersion(), electron: process.versions.electron, chromium: process.versions.chrome, node: process.versions.node, data: app.getPath('userData') }),
+  'update:check': () => checkForUpdate(),
+  'update:install': () => installUpdate(),
   'app:checkUpdate': async () => {
     const r = await net.fetch('https://registry.npmjs.org/electron/latest', { headers: { accept: 'application/json' } });
     const latest = (await r.json()).version;
     return { latest, current: process.versions.electron, behind: cmpVer(latest, process.versions.electron) > 0 };
   },
+  'ext:list': () => extensionList(),
+  'ext:addFolder': async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose an unpacked extension folder', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return { cancelled: true };
+    return installExtensionFolder(r.filePaths[0]);
+  },
+  'ext:addFile': async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose an extension package', properties: ['openFile'], filters: [{ name: 'Extension package', extensions: ['crx', 'zip'] }] });
+    if (r.canceled || !r.filePaths[0]) return { cancelled: true };
+    return installExtensionPackage(r.filePaths[0]);
+  },
+  ...(process.env.BNC_TEST ? { 'ext:installFolderForTest': dir => installExtensionFolder(dir) } : {}),
+  'ext:toggle': ({ dir, enabled }) => {
+    const known = extensionDirs().includes(dir); if (!known) throw new Error('Unknown extension.');
+    S.extOff = S.extOff.filter(x => x !== dir); if (!enabled) S.extOff.push(dir); settings.save(); return true;
+  },
+  'ext:remove': ({ dir }) => {
+    if (!extensionDirs().includes(dir) || isBundled(dir)) throw new Error('Only extensions you added can be removed.');
+    if (!S.extGone.includes(dir)) S.extGone.push(dir); settings.save(); return true;
+  },
+  'ext:restart': () => { app.relaunch(); app.exit(0); return true; },
   'open': url => { openTab(url); return true; },
+  'error:retry': url => { const t = activeTab(); if (t && /^(https?|file):/i.test(url)) { t.failed = null; t.url = url; ensureView(t).webContents.loadURL(url).catch(() => {}); } return true; },
+  'error:trust': url => {
+    const h = urls.hostOf(url);
+    if (!lastCert[h]) throw new Error('No certificate to trust for that address.');
+    S.certAllow[h] = lastCert[h]; settings.save();
+    return pageApi['error:retry'](url);
+  },
   'go': text => { navigateActive(String(text)); return true; },
   'default:set': () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); shell.openExternal('ms-settings:defaultapps'); return true; },
   'vaultwarden:open': () => { if (S.vaultwardenUrl) openTab(S.vaultwardenUrl); return !!S.vaultwardenUrl; },
@@ -731,11 +921,95 @@ async function governorTick(force) {
 
 // ---------- session, protocol, downloads, permissions --------------------------------------------
 
+// ---------- updates ---------------------------------------------------------------------------------
+let updateInfo = null, updateBusy = false;
+const portableRun = () => !!process.env.PORTABLE_EXECUTABLE_DIR;
+async function checkForUpdate() {
+  const r = await net.fetch((process.env.BNC_TEST && process.env.BNC_UPDATE_API) || upd.API, { headers: { accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('GitHub answered ' + r.status);
+  const rel = upd.parseRelease(await r.json());
+  updateInfo = rel && upd.isDifferent(rel, app.getVersion()) ? rel : null;
+  push();
+  return { current: app.getVersion(), latest: rel ? rel.version : '', available: !!updateInfo, notes: rel ? rel.notes : '', portable: portableRun() };
+}
+
+// Downloads the installer, checks its SHA-256 against the one published with the release, then
+// runs it silently and restarts into the new version. Refuses anything that does not match.
+async function installUpdate() {
+  if (!updateInfo || updateBusy) return false;
+  if (portableRun()) { openTab(updateInfo.page || 'https://github.com/' + upd.REPO + '/releases'); return true; }
+  const rel = updateInfo;
+  if (!rel.sha256) throw new Error('This release has no checksum file, so BNC Browser will not install it.');
+  const ask = await dialog.showMessageBox(win, {
+    type: 'question', buttons: ['Install and restart', 'Not now'], defaultId: 0, cancelId: 1, noLink: true,
+    message: `Update to BNC Browser ${rel.version}?`, detail: 'It downloads from this project’s GitHub releases, is checked against its published checksum, then installs and restarts. Your tabs come back after the restart.',
+  });
+  if (ask.response !== 0) return false;
+  updateBusy = true;
+  try {
+    const want = upd.parseSum(await (await net.fetch(rel.sha256, { signal: AbortSignal.timeout(20000) })).text());
+    if (!want) throw new Error('The checksum file could not be read.');
+    const file = path.join(app.getPath('temp'), rel.setup.name);
+    const r = await net.fetch(rel.setup.url);
+    if (!r.ok) throw new Error('Download failed (' + r.status + ').');
+    fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+    if ((await upd.sha256File(file)) !== want) { fs.rmSync(file, { force: true }); throw new Error('The download did not match its checksum, so it was thrown away.'); }
+    require('child_process').spawn(file, ['/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => app.quit(), 300);
+    return true;
+  } finally { updateBusy = false; }
+}
+function scheduleUpdateChecks() {
+  const run = () => { if (S.autoUpdate) checkForUpdate().catch(() => {}); };
+  setTimeout(run, 45 * 1000);
+  setInterval(run, 12 * 3600 * 1000);
+}
+
+// ---------- ad blocker ----------------------------------------------------------------------------
+// Ghostery's engine (MPL-2.0) with the uBlock-style "ads and trackers" lists. Lists are
+// downloaded once and cached on disk, so later starts are offline and instant.
+let blocker = null;
+const tabOfContents = id => tabs.find(t => t.view && t.view.webContents.id === id);
+const adPausedFor = url => S.adAllow.includes(urls.hostOf(url));
+async function setupAdBlock() {
+  try {
+    const cache = dataFile('adblock-engine.bin');
+    blocker = await ElectronBlocker.fromPrebuiltAdsAndTracking(net.fetch.bind(net), {
+      path: cache,
+      read: fs.promises.readFile,
+      write: fs.promises.writeFile,
+    });
+    const cosmetic = blocker.onInjectCosmeticFilters;
+    blocker.onInjectCosmeticFilters = async (e, url, msg) => { if (S.adBlock && !adPausedFor(url)) return cosmetic(e, url, msg); };
+    blocker.enableBlockingInSession(ses);
+    ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (d, cb) => {
+      const t = tabOfContents(d.webContentsId);
+      if (!S.adBlock || !t || adPausedFor(t.url)) return cb({});
+      blocker.onBeforeRequest(d, r => { if (r && (r.cancel || r.redirectURL)) { t.blocked = (t.blocked || 0) + 1; if (!t.blockTimer) t.blockTimer = setTimeout(() => { t.blockTimer = null; push(); }, 500); } cb(r || {}); });
+    });
+    const headers = blocker.onHeadersReceived;
+    ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (d, cb) => {
+      const t = tabOfContents(d.webContentsId);
+      if (!S.adBlock || (t && adPausedFor(t.url))) return cb({});
+      headers(d, cb);
+    });
+  } catch (e) { console.error('adblock', e.message); }
+}
+
 function setupSession() {
   ses = session.fromPartition('persist:bnc');
   const ua = ses.getUserAgent().replace(/ Electron\/\S+/, '').replace(/ bnc-browser\/\S+/i, '');
   ses.setUserAgent(ua);
   app.userAgentFallback = ua;
+
+  // Extension background messages go to a local log (userData/extension.log, trimmed at 1 MB)
+  // so a misbehaving extension such as Bitwarden can be diagnosed. Nothing leaves the computer.
+  const extLog = path.join(app.getPath('userData'), 'extension.log');
+  try { if (fs.existsSync(extLog) && fs.statSync(extLog).size > 1e6) fs.renameSync(extLog, extLog + '.old'); } catch {}
+  ses.serviceWorkers.on('console-message', (_e, d) => {
+    try { fs.appendFileSync(extLog, `${new Date().toISOString()} L${d.level} ${String(d.message).slice(0, 600).replace(/\s+/g, ' ')}
+`); } catch {}
+  });
 
   ses.webRequest.onBeforeSendHeaders((d, cb) => {
     if (S.sendGpc && /^https?:/i.test(d.url)) { d.requestHeaders['Sec-GPC'] = '1'; d.requestHeaders['DNT'] = '1'; }
@@ -785,9 +1059,13 @@ function setupSession() {
   ses.protocol.handle('bnc', async req => {
     const u = new URL(req.url);
     const name = u.hostname.toLowerCase();
-    let rel = u.pathname === '/' || u.pathname === '' ? `${urls.internalPage('bnc://' + name) || 'newtab'}.html` : decodeURIComponent(u.pathname.slice(1));
+    const known = urls.internalPage('bnc://' + name);
+    let rel = u.pathname === '/' || u.pathname === '' ? `${known || 'error'}.html` : decodeURIComponent(u.pathname.slice(1));
     const file = path.normalize(path.join(PAGES_DIR, rel));
-    if (!file.startsWith(PAGES_DIR + path.sep) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
+    if (!file.startsWith(PAGES_DIR + path.sep) || !fs.existsSync(file)) {
+      const page = await fs.promises.readFile(path.join(PAGES_DIR, 'error.html'));
+      return new Response(page, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self'" } });
+    }
     const body = await fs.promises.readFile(file);
     const type = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream';
     return new Response(body, { headers: { 'content-type': type, 'content-security-policy': "default-src 'self'; img-src * data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'" } });
@@ -796,16 +1074,79 @@ function setupSession() {
 
 // ---------- extensions (Chrome Web Store style, e.g. Bitwarden) ----------------------
 
+const userExtRoot = () => path.join(app.getPath('userData'), 'extensions');
+const isBundled = dir => !path.resolve(dir).startsWith(path.resolve(userExtRoot()));
+
 function extensionDirs() {
   const roots = [path.join(__dirname, 'extensions'), path.join(process.resourcesPath || '', 'extensions')];
   const out = [];
   for (const r of roots) {
     try { for (const d of fs.readdirSync(r)) { const p = path.join(r, d); if (fs.existsSync(path.join(p, 'manifest.json'))) out.push(p); } } catch {}
   }
+  const mine = userExtRoot();
+  try { for (const d of fs.readdirSync(mine)) { const p = path.join(mine, d); if (fs.existsSync(path.join(p, 'manifest.json'))) out.push(p); } } catch {}
   return out;
 }
 
+// Extensions the user added live in userData/extensions. Deleting one that is loaded is done at
+// the next start, because the extension layer cannot unload a running extension safely.
+function sweepRemovedExtensions() {
+  for (const dir of S.extGone) { try { if (!isBundled(dir)) fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+  if (S.extGone.length) { S.extGone = []; settings.save(); }
+}
+
+function readManifest(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { return null; } }
+
+async function extensionList() {
+  const loaded = new Map(ses.extensions.getAllExtensions().map(e => [path.resolve(e.path), e]));
+  const out = [];
+  for (const dir of extensionDirs()) {
+    const m = readManifest(dir); if (!m) continue;
+    const e = loaded.get(path.resolve(dir));
+    out.push({
+      dir, id: e ? e.id : '', name: e && e.name ? e.name : (m.name || path.basename(dir)), version: m.version || '',
+      description: /^__MSG_/.test(m.description || '') ? '' : (m.description || ''),
+      bundled: isBundled(dir), enabled: !S.extOff.includes(dir), loaded: !!e, removed: S.extGone.includes(dir),
+      perms: [...(m.permissions || []), ...(m.host_permissions || [])].map(String).slice(0, 12),
+    });
+  }
+  return out.filter(x => !x.removed);
+}
+
+// Put an unpacked extension folder into the user's extensions, then load it.
+async function installExtensionFolder(src) {
+  const m = readManifest(src);
+  if (!m) throw new Error('That folder has no manifest.json, so it is not an unpacked extension.');
+  if (m.manifest_version !== 3 && m.manifest_version !== 2) throw new Error('Unsupported manifest version.');
+  const safe = String(m.short_name || m.name || 'extension').replace(/[^\w.-]+/g, '_').replace(/^__MSG_.*$/, 'extension').slice(0, 40) + '-' + Date.now().toString(36);
+  const dest = path.join(userExtRoot(), safe);
+  fs.mkdirSync(userExtRoot(), { recursive: true });
+  fs.cpSync(src, dest, { recursive: true });
+  const e = await ses.extensions.loadExtension(dest, { allowFileAccess: false });
+  return { name: e.name, id: e.id };
+}
+
+// .crx (Chrome package) or .zip -> a folder, using Windows' own unzip.
+async function installExtensionPackage(file) {
+  const buf = fs.readFileSync(file);
+  let zip = buf;
+  if (buf.slice(0, 4).toString() === 'Cr24') {
+    const ver = buf.readUInt32LE(4);
+    const off = ver === 3 ? 12 + buf.readUInt32LE(8) : ver === 2 ? 16 + buf.readUInt32LE(8) + buf.readUInt32LE(12) : -1;
+    if (off < 0) throw new Error('Unknown .crx format.');
+    zip = buf.slice(off);
+  }
+  const tmp = fs.mkdtempSync(path.join(app.getPath('temp'), 'bnc-ext-'));
+  const zipPath = path.join(tmp, 'pkg.zip'), out = path.join(tmp, 'out');
+  fs.writeFileSync(zipPath, zip);
+  await new Promise((res, rej) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${out.replace(/'/g, "''")}' -Force`], { windowsHide: true }, e => e ? rej(new Error('Could not unpack that file.')) : res()));
+  let root = out;
+  if (!fs.existsSync(path.join(root, 'manifest.json'))) { const sub = fs.readdirSync(out).map(d => path.join(out, d)).find(d => fs.existsSync(path.join(d, 'manifest.json'))); if (sub) root = sub; }
+  try { return await installExtensionFolder(root); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
 async function setupExtensions() {
+  sweepRemovedExtensions();
   extensions = new ElectronChromeExtensions({
     session: ses,
     createTab: async details => {
@@ -819,6 +1160,7 @@ async function setupExtensions() {
   });
   ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
   for (const dir of extensionDirs()) {
+    if (S.extOff.includes(dir)) continue;
     try { await ses.extensions.loadExtension(dir, { allowFileAccess: false }); }
     catch (e) { console.error('extension failed', dir, e.message); }
   }
@@ -840,7 +1182,7 @@ function createWindow() {
   chrome = new WebContentsView({
     webPreferences: { preload: path.join(__dirname, 'preload-ui.js'), contextIsolation: true, sandbox: false, nodeIntegration: false },
   });
-  chrome.setBackgroundColor('#0b0d0f');
+  chrome.setBackgroundColor('#00000000');
   win.contentView.addChildView(chrome);
   chrome.webContents.on('before-input-event', (e, input) => { if (shortcut(input)) e.preventDefault(); });
   chrome.webContents.on('will-navigate', e => e.preventDefault());
@@ -914,10 +1256,12 @@ app.whenReady().then(() => {
   wireIpc();
   createWindow();
   setupExtensions().catch(e => console.error('extensions', e));
+  setupAdBlock();
+  scheduleUpdateChecks();
   const extra = urlsFromArgv(process.argv);
   if (extra.length) chrome.webContents.once('did-finish-load', () => setTimeout(() => extra.forEach(u => openTab(u)), 50));
   setInterval(() => governorTick().catch(() => {}), 3000);
-  if (process.env.BNC_TEST) globalThis.__bnc = { extensions: () => extensions, electron: require('electron'), tabs: () => tabs, groups: () => groups, commands, pageApi, S, snapshot, governorTick, discardTab, win: () => win, chrome: () => chrome, ses: () => ses, bookmarks, history };
+  if (process.env.BNC_TEST) globalThis.__bnc = { extensions: () => extensions, electron: require('electron'), tabs: () => tabs, groups: () => groups, commands, pageApi, S, snapshot, governorTick, discardTab, win: () => win, chrome: () => chrome, ses: () => ses, bookmarks, history, push };
 });
 
 app.on('window-all-closed', () => app.quit());
