@@ -19,11 +19,11 @@ A Windows browser written for one person's home lab. It is its own app (own wind
 ```
 npm install
 npm run fetch-bitwarden   # once: downloads Bitwarden's Chrome build into extensions/
-npm run dist:win     # release\BNC Browser Setup 1.0.0.exe and a zip
+npm run dist:win     # release\BNC-Browser-<version>-setup.exe and ...-portable.exe
 npm start            # run from source
 ```
 
-Run the installer (per user, no admin) or unzip and run `BNC Browser.exe`. The build is not code-signed, so Windows SmartScreen will warn: *More info, Run anyway*. Settings has a button to make it the default browser (Windows asks you to confirm).
+Run the installer (per user, no admin), or run the portable exe from anywhere: it keeps its settings in a `BNC Browser Data` folder next to itself. The build is not code-signed, so Windows SmartScreen will warn: *More info, Run anyway*. Settings has a button to make it the default browser (Windows asks you to confirm).
 
 ### Nextcloud
 
@@ -56,4 +56,4 @@ The engine is Electron, which bundles Chromium; Chromium security fixes arrive w
 
 ## Licence and trademarks
 
-Your own code, MIT. Electron (MIT), electron-chrome-extensions (MIT), the Bitwarden extension (GPL-3.0, fetched at build time and not stored in this repo) and Chromium (BSD-style, plus third-party licences listed in the app folder's `LICENSES.chromium.html`) are bundled. "BNC" and the logo are yours; nothing here uses the Mozilla, Google or Microsoft names or logos, and the user agent presents as Chromium without the Electron tag so sites work.
+Your own code, MIT. Electron (MIT), electron-chrome-extensions (MIT), the Bitwarden extension (GPL-3.0, fetched at build time and not stored in this repo; the released installers include it, its source is at github.com/bitwarden/clients) and Chromium (BSD-style, plus third-party licences listed in the app folder's `LICENSES.chromium.html`) are bundled. "BNC" and the logo are yours; nothing here uses the Mozilla, Google or Microsoft names or logos, and the user agent presents as Chromium without the Electron tag so sites work.

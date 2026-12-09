@@ -17,6 +17,8 @@ const { ElectronChromeExtensions } = require('electron-chrome-extensions');
 
 const TEST = !!process.env.BNC_TEST;            // tests use their own data folder
 if (process.env.BNC_USER_DATA) app.setPath('userData', process.env.BNC_USER_DATA);
+// The portable exe keeps its data in a folder next to itself, so it can live on a USB stick.
+else if (process.env.PORTABLE_EXECUTABLE_DIR) app.setPath('userData', path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'BNC Browser Data'));
 
 const DEFAULTS = {
   searchUrl: 'https://search.bncplayer.com/search?q={q}',

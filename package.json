@@ -40,14 +40,16 @@
     "win": {
       "target": [
         "nsis",
-        "zip"
+        "portable"
       ],
-      "icon": "assets/icon.ico"
+      "icon": "assets/icon.ico",
+      "artifactName": "BNC-Browser-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "BNC-Browser-${version}-setup.${ext}"
     },
     "protocols": [
       {
@@ -79,7 +81,10 @@
           "**/*"
         ]
       }
-    ]
+    ],
+    "portable": {
+      "artifactName": "BNC-Browser-${version}-portable.${ext}"
+    }
   },
   "allowScripts": {
     "electron@45.3.2": true
